@@ -1,0 +1,6 @@
+{
+  "summary": "ENLOG Araç Muayene Takip uygulamasına Excel (.xlsx/.xls/CSV) dosya yükleme, Excelden kopyala-yapıştır metin alanı ve örnek şablon indirme özelliklerini içeren, tüm mevcut veriyi sıfırlayarak yeni listeyi Firebase Firestore veritabanına aktaran toplu güncelleme (Bulk Update) mimari planı.",
+  "updatedAt": "2026-11-05T07:06:02.577648535Z",
+  "requestFeedback": true,
+  "userFacing": true
+}

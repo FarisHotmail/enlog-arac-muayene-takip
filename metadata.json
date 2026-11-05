@@ -1,0 +1,8 @@
+{
+  "name": "ENLOG Araç Muayene Takip",
+  "description": "ENLOG Araç Muayene Takip - Gerçek zamanlı Firebase destekli filo muayene yönetim ve takip sistemi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

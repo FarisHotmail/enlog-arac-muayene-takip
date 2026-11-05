@@ -1,0 +1,58 @@
+{
+  "entities": {
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Araç muayene ve sürücü takip kaydı",
+      "type": "object",
+      "properties": {
+        "serialNo": {
+          "type": "string",
+          "description": "Ruhsat Seri No (örn: HL222587)",
+          "maxLength": 30
+        },
+        "plate": {
+          "type": "string",
+          "description": "Araç Plakası (örn: 35BAB828)",
+          "maxLength": 20
+        },
+        "driver": {
+          "type": "string",
+          "description": "Sürücü Adı Soyadı (örn: ABDULLAH EKİNCİ)",
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "description": "GSM Telefon Numarası (örn: 5510421047)",
+          "maxLength": 30
+        },
+        "inspectionDate": {
+          "type": "string",
+          "description": "Muayene Tarihi YYYY-MM-DD (örn: 2026-10-17)",
+          "maxLength": 20
+        },
+        "inspectionDayName": {
+          "type": "string",
+          "description": "Haftanın Günü (örn: Cumartesi)",
+          "maxLength": 30
+        },
+        "note": {
+          "type": "string",
+          "description": "Muayene randevu veya araç notu",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Son güncelleme tarihi",
+          "maxLength": 40
+        }
+      },
+      "required": ["plate", "inspectionDate"]
+    }
+  },
+  "firestore": {
+    "/vehicles/{vehicleId}": {
+      "schema": "Vehicle",
+      "description": "Kayıtlı tüm araçların listesi ve muayene bilgileri"
+    }
+  }
+}
