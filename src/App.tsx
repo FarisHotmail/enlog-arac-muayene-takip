@@ -18,7 +18,7 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 import { db, testConnection, handleFirestoreError, OperationType } from './firebase';
-import { Vehicle, FilterType, SortDirection, SortField, ViewMode } from './types';
+import { Vehicle, FilterType, SortDirection, SortField, ViewMode, BulkUpdateMode } from './types';
 import { INITIAL_VEHICLES } from './initialData';
 import { calculateRemainingDays } from './utils';
 import { StatCards } from './components/StatCards';
@@ -30,7 +30,7 @@ import { VehicleModal } from './components/VehicleModal';
 import { QuickNoteModal } from './components/QuickNoteModal';
 import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { BulkUpdateModal } from './components/BulkUpdateModal';
-import { ParsedVehicleRow } from './parseUtils';
+import { ParsedVehicleRow, normalizePlate } from './parseUtils';
 
 export default function App() {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
@@ -166,42 +166,106 @@ export default function App() {
     }
   };
 
-  // Handler: Bulk Update (Delete all existing records and write new list in batches)
-  const handleBulkUpdate = async (newVehicles: ParsedVehicleRow[]) => {
+  // Handler: Bulk Update (Seçenek-1: Merge/Upsert OR Seçenek-2: Full Replace)
+  const handleBulkUpdate = async (newVehicles: ParsedVehicleRow[], mode: BulkUpdateMode) => {
     try {
       const vehiclesCollection = collection(db, 'vehicles');
+      const nowIso = new Date().toISOString();
 
-      // 1. Delete all current records in batches of 400 (Firestore limit is 500)
-      for (let i = 0; i < vehicles.length; i += 400) {
-        const batch = writeBatch(db);
-        const chunk = vehicles.slice(i, i + 400);
-        for (const v of chunk) {
-          batch.delete(doc(db, 'vehicles', v.id));
+      // Deduplicate incoming rows by normalized plate (later row wins)
+      const uniqueIncomingMap = new Map<string, ParsedVehicleRow>();
+      for (const item of newVehicles) {
+        const plate = normalizePlate(item.plate);
+        if (plate) {
+          uniqueIncomingMap.set(plate, item);
         }
-        await batch.commit();
       }
+      const uniqueIncoming = Array.from(uniqueIncomingMap.values());
 
-      // 2. Add all new records in batches of 400
-      for (let i = 0; i < newVehicles.length; i += 400) {
-        const batch = writeBatch(db);
-        const chunk = newVehicles.slice(i, i + 400);
-        for (const item of chunk) {
-          const newDocRef = doc(vehiclesCollection);
-          batch.set(newDocRef, {
-            serialNo: item.serialNo || '',
-            plate: item.plate,
-            driver: item.driver || '0',
-            phone: item.phone || 'Bulunamadı',
-            inspectionDate: item.inspectionDate,
-            inspectionDayName: item.inspectionDayName || '',
-            note: item.note || '',
-            updatedAt: new Date().toISOString()
-          });
+      const buildPayload = (item: ParsedVehicleRow) => ({
+        serialNo: (item.serialNo || '').slice(0, 30),
+        plate: normalizePlate(item.plate).slice(0, 20),
+        driver: (item.driver || '0').slice(0, 100),
+        phone: (item.phone || 'Bulunamadı').slice(0, 30),
+        inspectionDate: (item.inspectionDate || '').slice(0, 20),
+        inspectionDayName: (item.inspectionDayName || '').slice(0, 30),
+        note: (item.note || '').slice(0, 500),
+        updatedAt: nowIso.slice(0, 40)
+      });
+
+      if (mode === 'replace') {
+        // Seçenek-2: Mevcut verilerin tümünü sil, yeni verileri yaz
+        for (let i = 0; i < vehicles.length; i += 400) {
+          const batch = writeBatch(db);
+          const chunk = vehicles.slice(i, i + 400);
+          for (const v of chunk) {
+            batch.delete(doc(db, 'vehicles', v.id));
+          }
+          await batch.commit();
         }
-        await batch.commit();
-      }
 
-      showToast(`Tüm liste güncellendi: ${newVehicles.length} araç veritabanına aktarıldı.`);
+        for (let i = 0; i < uniqueIncoming.length; i += 400) {
+          const batch = writeBatch(db);
+          const chunk = uniqueIncoming.slice(i, i + 400);
+          for (const item of chunk) {
+            const newDocRef = doc(vehiclesCollection);
+            batch.set(newDocRef, buildPayload(item));
+          }
+          await batch.commit();
+        }
+
+        showToast(`Tüm veriler sıfırlandı ve ${uniqueIncoming.length} yeni araç kaydedildi.`);
+      } else {
+        // Seçenek-1: Mevcut veriler kalsın, yeni veriler eklensin; zaten varsa mevcut güncellensin
+        const existingByPlate = new Map<string, Vehicle[]>();
+        for (const v of vehicles) {
+          const plate = normalizePlate(v.plate);
+          if (plate) {
+            const list = existingByPlate.get(plate) || [];
+            list.push(v);
+            existingByPlate.set(plate, list);
+          }
+        }
+
+        type BatchOp =
+          | { type: 'update'; id: string; data: ReturnType<typeof buildPayload> }
+          | { type: 'create'; data: ReturnType<typeof buildPayload> };
+
+        const ops: BatchOp[] = [];
+        let updatedCount = 0;
+        let addedCount = 0;
+
+        for (const item of uniqueIncoming) {
+          const plate = normalizePlate(item.plate);
+          const matches = existingByPlate.get(plate);
+          const payload = buildPayload(item);
+
+          if (matches && matches.length > 0) {
+            for (const existingDoc of matches) {
+              ops.push({ type: 'update', id: existingDoc.id, data: payload });
+            }
+            updatedCount++;
+          } else {
+            ops.push({ type: 'create', data: payload });
+            addedCount++;
+          }
+        }
+
+        for (let i = 0; i < ops.length; i += 400) {
+          const batch = writeBatch(db);
+          const chunk = ops.slice(i, i + 400);
+          for (const op of chunk) {
+            if (op.type === 'update') {
+              batch.update(doc(db, 'vehicles', op.id), op.data);
+            } else {
+              batch.set(doc(vehiclesCollection), op.data);
+            }
+          }
+          await batch.commit();
+        }
+
+        showToast(`${addedCount} yeni araç eklendi, ${updatedCount} mevcut araç güncellendi.`);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'vehicles');
     }
@@ -414,7 +478,6 @@ export default function App() {
             setSelectedVehicle(null);
             setIsVehicleModalOpen(true);
           }}
-          onBulkUpdate={() => setIsBulkModalOpen(true)}
           viewMode={viewMode}
           onViewModeChange={setViewMode}
           totalResults={filteredVehicles.length}
@@ -513,7 +576,7 @@ export default function App() {
         isOpen={isBulkModalOpen}
         onClose={() => setIsBulkModalOpen(false)}
         onConfirmBulkUpdate={handleBulkUpdate}
-        currentVehicleCount={vehicles.length}
+        existingVehicles={vehicles}
       />
     </div>
   );

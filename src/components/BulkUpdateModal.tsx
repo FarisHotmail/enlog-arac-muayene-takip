@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import {
   X,
   Upload,
@@ -9,59 +9,106 @@ import {
   CheckCircle2,
   AlertCircle,
   RefreshCw,
-  FileText
+  GitMerge,
+  Trash2
 } from 'lucide-react';
 import {
   ParsedVehicleRow,
   parseExcelFile,
   parsePastedText,
-  downloadSampleExcelTemplate
+  downloadSampleExcelTemplate,
+  normalizePlate
 } from '../parseUtils';
-import { TurkishPlate } from './TurkishPlate';
-import { CopyableSerialNo } from './CopyableSerialNo';
+import { BulkUpdateMode, Vehicle } from '../types';
 import { formatInspectionDate } from '../utils';
 
 interface BulkUpdateModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onConfirmBulkUpdate: (vehicles: ParsedVehicleRow[]) => Promise<void>;
-  currentVehicleCount: number;
+  onConfirmBulkUpdate: (vehicles: ParsedVehicleRow[], mode: BulkUpdateMode) => Promise<void>;
+  existingVehicles: Vehicle[];
 }
 
 export const BulkUpdateModal: React.FC<BulkUpdateModalProps> = ({
   isOpen,
   onClose,
   onConfirmBulkUpdate,
-  currentVehicleCount,
+  existingVehicles,
 }) => {
   const [activeTab, setActiveTab] = useState<'upload' | 'paste'>('upload');
+  const [updateMode, setUpdateMode] = useState<BulkUpdateMode>('merge');
   const [pastedContent, setPastedContent] = useState('');
   const [parsedRows, setParsedRows] = useState<ParsedVehicleRow[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [showConfirmStep, setShowConfirmStep] = useState(false);
+  const [showReplaceConfirm, setShowReplaceConfirm] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const existingPlateSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const v of existingVehicles) {
+      const normalized = normalizePlate(v.plate);
+      if (normalized) set.add(normalized);
+    }
+    return set;
+  }, [existingVehicles]);
+
+  const summary = useMemo(() => {
+    const validRows = parsedRows.filter((r) => r.isValid);
+    const invalidCount = parsedRows.length - validRows.length;
+
+    const uniqueValidPlates = new Set<string>();
+    let toUpdateCount = 0;
+    let toAddCount = 0;
+
+    for (const r of validRows) {
+      const plate = normalizePlate(r.plate);
+      if (!plate || uniqueValidPlates.has(plate)) continue;
+      uniqueValidPlates.add(plate);
+      if (existingPlateSet.has(plate)) {
+        toUpdateCount++;
+      } else {
+        toAddCount++;
+      }
+    }
+
+    const untouchedCount = Math.max(0, existingPlateSet.size - toUpdateCount);
+
+    return {
+      validCount: validRows.length,
+      uniqueValidCount: uniqueValidPlates.size,
+      invalidCount,
+      toUpdateCount,
+      toAddCount,
+      untouchedCount,
+    };
+  }, [parsedRows, existingPlateSet]);
 
   if (!isOpen) return null;
 
   const handleReset = () => {
     setPastedContent('');
     setParsedRows([]);
-    setShowConfirmStep(false);
+    setShowReplaceConfirm(false);
     setErrorMessage(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
   };
 
   const handleClose = () => {
     handleReset();
+    setUpdateMode('merge');
     onClose();
   };
 
   // File Upload Handlers
   const handleFile = async (file: File) => {
     setErrorMessage(null);
+    setShowReplaceConfirm(false);
     setIsProcessing(true);
     try {
       const rows = await parseExcelFile(file);
@@ -103,6 +150,7 @@ export const BulkUpdateModal: React.FC<BulkUpdateModalProps> = ({
   // Paste Text Parse Handler
   const handleParsePastedText = () => {
     setErrorMessage(null);
+    setShowReplaceConfirm(false);
     if (!pastedContent.trim()) {
       setErrorMessage('Lütfen kopyaladığınız Excel satırlarını metin alanına yapıştırınız.');
       return;
@@ -124,16 +172,21 @@ export const BulkUpdateModal: React.FC<BulkUpdateModalProps> = ({
 
   // Final Submission Handler
   const handleFinalSubmit = async () => {
-    const validRows = parsedRows.filter(r => r.isValid);
+    const validRows = parsedRows.filter((r) => r.isValid);
     if (validRows.length === 0) {
       setErrorMessage('Aktarılacak geçerli araç kaydı bulunmuyor.');
+      return;
+    }
+
+    if (updateMode === 'replace' && !showReplaceConfirm) {
+      setShowReplaceConfirm(true);
       return;
     }
 
     try {
       setIsSubmitting(true);
       setErrorMessage(null);
-      await onConfirmBulkUpdate(validRows);
+      await onConfirmBulkUpdate(validRows, updateMode);
       handleClose();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Veritabanı güncellenirken bir hata oluştu.');
@@ -141,9 +194,6 @@ export const BulkUpdateModal: React.FC<BulkUpdateModalProps> = ({
       setIsSubmitting(false);
     }
   };
-
-  const validCount = parsedRows.filter(r => r.isValid).length;
-  const invalidCount = parsedRows.length - validCount;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-2xs animate-in fade-in duration-150">
@@ -159,7 +209,7 @@ export const BulkUpdateModal: React.FC<BulkUpdateModalProps> = ({
                 Toplu Araç Listesi Güncelleme
               </h3>
               <p className="text-[11px] text-slate-500">
-                Excel (.xlsx, .csv) yükleyerek veya kopyala-yapıştır ile tüm listeyi güncelleyin
+                Excel (.xlsx, .csv) yükleyerek veya kopyala-yapıştır ile listeyi güncelleyin
               </p>
             </div>
           </div>
@@ -287,19 +337,21 @@ export const BulkUpdateModal: React.FC<BulkUpdateModalProps> = ({
               )}
             </>
           ) : (
-            /* Step 2: Live Preview Table */
+            /* Step 2: Live Preview Table + Update Mode Selection */
             <div className="space-y-3">
               {/* Summary Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-[3px]">
                 <div className="flex items-center gap-3">
                   <div className="flex items-center gap-1.5 text-slate-700 font-semibold">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    <span>Tespit Edilen: <strong className="text-slate-900 font-mono">{parsedRows.length}</strong> araç</span>
+                    <span>
+                      Tespit Edilen: <strong className="text-slate-900 font-mono">{parsedRows.length}</strong> satır
+                    </span>
                   </div>
-                  {invalidCount > 0 && (
+                  {summary.invalidCount > 0 && (
                     <div className="flex items-center gap-1 text-amber-700 font-medium text-[11px]">
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                      <span>{invalidCount} satırda eksik veri</span>
+                      <span>{summary.invalidCount} satırda eksik veri (aktarılmayacak)</span>
                     </div>
                   )}
                 </div>
@@ -313,8 +365,90 @@ export const BulkUpdateModal: React.FC<BulkUpdateModalProps> = ({
                 </button>
               </div>
 
+              {/* 2 Güncelleme Seçeneği */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                  Güncelleme Yöntemi Seçin
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {/* Seçenek-1: Mevcut veriler kalsın, yenileri ekle / eşleşenleri güncelle */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUpdateMode('merge');
+                      setShowReplaceConfirm(false);
+                    }}
+                    className={`text-left p-2.5 rounded-[4px] border transition-all cursor-pointer ${
+                      updateMode === 'merge'
+                        ? 'border-emerald-600 bg-emerald-50/40 ring-1 ring-emerald-500'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <div
+                        className={`mt-0.5 w-4 h-4 rounded-[2px] border flex items-center justify-center shrink-0 ${
+                          updateMode === 'merge'
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-slate-300 bg-white'
+                        }`}
+                      >
+                        <GitMerge className="w-2.5 h-2.5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">
+                          Seçenek 1: Mevcut Verilere Ekle / Güncelle
+                        </div>
+                        <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                          Mevcut veriler korunur. Yeni veriler eklenir; plaka zaten mevcutsa o kayıt güncellenir.
+                        </p>
+                        <div className="mt-1.5 text-[10px] font-mono text-emerald-800 font-semibold">
+                          {summary.toUpdateCount} güncelleme · {summary.toAddCount} yeni · {summary.untouchedCount} korunacak
+                        </div>
+                      </div>
+                    </div>
+                  </button>
+
+                  {/* Seçenek-2: Mevcut tüm verileri sil, yenilerini yaz */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUpdateMode('replace');
+                      setShowReplaceConfirm(false);
+                    }}
+                    className={`text-left p-2.5 rounded-[4px] border transition-all cursor-pointer ${
+                      updateMode === 'replace'
+                        ? 'border-rose-600 bg-rose-50/40 ring-1 ring-rose-500'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <div
+                        className={`mt-0.5 w-4 h-4 rounded-[2px] border flex items-center justify-center shrink-0 ${
+                          updateMode === 'replace'
+                            ? 'border-rose-600 bg-rose-600 text-white'
+                            : 'border-slate-300 bg-white'
+                        }`}
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">
+                          Seçenek 2: Tümünü Sil ve Yeniden Yaz
+                        </div>
+                        <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                          Mevcut verilerin tümü tamamen silinir ve sadece bu listedeki yeni veriler yazılır.
+                        </p>
+                        <div className="mt-1.5 text-[10px] font-mono text-rose-700 font-semibold">
+                          {existingVehicles.length} kayıt silinecek · {summary.uniqueValidCount} kayıt yazılacak
+                        </div>
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
               {/* Preview Table Container */}
-              <div className="border border-slate-200 rounded-[3px] overflow-hidden max-h-56 overflow-y-auto">
+              <div className="border border-slate-200 rounded-[3px] overflow-hidden max-h-52 overflow-y-auto">
                 <table className="w-full text-left border-collapse text-[11px]">
                   <thead className="sticky top-0 bg-[#782459] text-white select-none">
                     <tr>
@@ -324,67 +458,80 @@ export const BulkUpdateModal: React.FC<BulkUpdateModalProps> = ({
                       <th className="py-1 px-2 border-r border-[#8d326c] w-[110px]">GSM</th>
                       <th className="py-1 px-2 border-r border-[#8d326c] w-[130px]">Muayene Tarihi</th>
                       <th className="py-1 px-2 border-r border-[#8d326c]">NOT</th>
-                      <th className="py-1 px-2 text-center w-[70px]">Durum</th>
+                      <th className="py-1 px-2 text-center w-[85px]">İşlem</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-sans">
-                    {parsedRows.map((row, idx) => (
-                      <tr
-                        key={idx}
-                        className={row.isValid ? (idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/50') : 'bg-rose-50/70'}
-                      >
-                        <td className="py-1 px-2 font-mono text-slate-600 border-r border-slate-100">
-                          {row.serialNo || '-'}
-                        </td>
-                        <td className="py-1 px-2 border-r border-slate-100 font-mono font-bold text-slate-900">
-                          {row.plate || <span className="text-rose-500 font-normal italic">Eksik</span>}
-                        </td>
-                        <td className="py-1 px-2 border-r border-slate-100 truncate max-w-[130px]">
-                          {row.driver || '0'}
-                        </td>
-                        <td className="py-1 px-2 font-mono text-slate-600 border-r border-slate-100">
-                          {row.phone || '-'}
-                        </td>
-                        <td className="py-1 px-2 border-r border-slate-100">
-                          {row.inspectionDate ? (
-                            formatInspectionDate(row.inspectionDate, row.inspectionDayName)
-                          ) : (
-                            <span className="text-rose-500 italic">Geçersiz Tarih</span>
-                          )}
-                        </td>
-                        <td className="py-1 px-2 border-r border-slate-100 text-slate-600 truncate max-w-[150px]">
-                          {row.note || '-'}
-                        </td>
-                        <td className="py-1 px-2 text-center">
-                          {row.isValid ? (
-                            <span className="text-emerald-600 font-medium text-[10px]">✓ Hazır</span>
-                          ) : (
-                            <span className="text-rose-600 font-medium text-[10px]" title={row.validationError}>
-                              Hata
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {parsedRows.map((row, idx) => {
+                      const normalized = normalizePlate(row.plate);
+                      const isExisting = normalized ? existingPlateSet.has(normalized) : false;
+
+                      return (
+                        <tr
+                          key={idx}
+                          className={row.isValid ? (idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/50') : 'bg-rose-50/70'}
+                        >
+                          <td className="py-1 px-2 font-mono text-slate-600 border-r border-slate-100">
+                            {row.serialNo || '-'}
+                          </td>
+                          <td className="py-1 px-2 border-r border-slate-100 font-mono font-bold text-slate-900">
+                            {row.plate || <span className="text-rose-500 font-normal italic">Eksik</span>}
+                          </td>
+                          <td className="py-1 px-2 border-r border-slate-100 truncate max-w-[130px]">
+                            {row.driver || '0'}
+                          </td>
+                          <td className="py-1 px-2 font-mono text-slate-600 border-r border-slate-100">
+                            {row.phone || '-'}
+                          </td>
+                          <td className="py-1 px-2 border-r border-slate-100">
+                            {row.inspectionDate ? (
+                              formatInspectionDate(row.inspectionDate, row.inspectionDayName)
+                            ) : (
+                              <span className="text-rose-500 italic">Geçersiz Tarih</span>
+                            )}
+                          </td>
+                          <td className="py-1 px-2 border-r border-slate-100 text-slate-600 truncate max-w-[140px]">
+                            {row.note || '-'}
+                          </td>
+                          <td className="py-1 px-2 text-center whitespace-nowrap">
+                            {!row.isValid ? (
+                              <span className="text-rose-600 font-medium text-[10px]" title={row.validationError}>
+                                Hata
+                              </span>
+                            ) : updateMode === 'merge' ? (
+                              isExisting ? (
+                                <span className="text-amber-700 font-semibold text-[10px]">
+                                  Güncelle
+                                </span>
+                              ) : (
+                                <span className="text-emerald-700 font-semibold text-[10px]">
+                                  + Yeni Ekle
+                                </span>
+                              )
+                            ) : (
+                              <span className="text-slate-700 font-medium text-[10px]">
+                                ✓ Yazılacak
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
 
-              {/* Confirmation Step Warning */}
-              {showConfirmStep ? (
+              {/* Confirmation Warning for Replace Mode */}
+              {updateMode === 'replace' && showReplaceConfirm && (
                 <div className="p-3 bg-amber-50 border border-amber-300 rounded-[3px] text-amber-900 space-y-1 animate-in fade-in">
                   <div className="flex items-center gap-1.5 font-bold text-xs text-amber-950">
                     <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>Dikkat: Tüm mevcut filo veritabanı sıfırlanacaktır!</span>
+                    <span>Dikkat: Tüm mevcut filo veritabanı silinecektir!</span>
                   </div>
                   <p className="text-[11px] leading-relaxed">
-                    Mevcut <strong>{currentVehicleCount} adet araç</strong> veritabanından tamamen silinecek ve yerine bu listedeki <strong>{validCount} adet yeni araç</strong> kaydedilecektir. Bu işlem geri alınamaz.
+                    Mevcut <strong>{existingVehicles.length} adet araç</strong> veritabanından tamamen silinecek ve yerine bu listedeki <strong>{summary.uniqueValidCount} adet araç</strong> yazılacaktır. Bu işlem geri alınamaz.
                   </p>
                 </div>
-              ) : (
-                <p className="text-[11px] text-slate-500">
-                  Yukarıdaki listede <strong>{validCount} geçerli araç</strong> tespit edildi. Devam etmek için onayla butonuna basınız.
-                </p>
               )}
             </div>
           )}
@@ -403,11 +550,11 @@ export const BulkUpdateModal: React.FC<BulkUpdateModalProps> = ({
 
           {parsedRows.length > 0 && (
             <div className="flex items-center gap-2">
-              {showConfirmStep ? (
+              {updateMode === 'replace' && showReplaceConfirm ? (
                 <>
                   <button
                     type="button"
-                    onClick={() => setShowConfirmStep(false)}
+                    onClick={() => setShowReplaceConfirm(false)}
                     disabled={isSubmitting}
                     className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-[3px] transition-colors cursor-pointer"
                   >
@@ -416,18 +563,18 @@ export const BulkUpdateModal: React.FC<BulkUpdateModalProps> = ({
                   <button
                     type="button"
                     onClick={handleFinalSubmit}
-                    disabled={isSubmitting || validCount === 0}
+                    disabled={isSubmitting || summary.validCount === 0}
                     className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-[3px] shadow-2xs transition-all cursor-pointer disabled:opacity-50"
                   >
                     {isSubmitting ? (
                       <>
                         <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>Veritabanı Güncelleniyor...</span>
+                        <span>Aktarılıyor...</span>
                       </>
                     ) : (
                       <>
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Evet, Sıfırla ve {validCount} Aracı Aktar</span>
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Evet, Tümünü Sil ve {summary.uniqueValidCount} Aracı Yaz</span>
                       </>
                     )}
                   </button>
@@ -435,12 +582,30 @@ export const BulkUpdateModal: React.FC<BulkUpdateModalProps> = ({
               ) : (
                 <button
                   type="button"
-                  onClick={() => setShowConfirmStep(true)}
-                  disabled={validCount === 0}
-                  className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-[#782459] hover:bg-[#621c48] rounded-[3px] shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                  onClick={handleFinalSubmit}
+                  disabled={isSubmitting || summary.validCount === 0}
+                  className={`flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white rounded-[3px] shadow-2xs transition-all cursor-pointer disabled:opacity-50 ${
+                    updateMode === 'replace'
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : 'bg-[#782459] hover:bg-[#621c48]'
+                  }`}
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Verileri Onayla ve Devam Et ({validCount} Araç)</span>
+                  {isSubmitting ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Güncelleniyor...</span>
+                    </>
+                  ) : updateMode === 'merge' ? (
+                    <>
+                      <GitMerge className="w-3.5 h-3.5" />
+                      <span>Ekle ve Güncelle ({summary.uniqueValidCount} Araç)</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Tümünü Sil ve Yeniden Yaz ({summary.uniqueValidCount} Araç)</span>
+                    </>
+                  )}
                 </button>
               )}
             </div>

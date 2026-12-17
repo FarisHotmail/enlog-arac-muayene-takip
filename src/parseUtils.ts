@@ -21,10 +21,11 @@ export interface ParsedVehicleRow {
 export function normalizeDate(input: unknown): string {
   if (!input) return '';
 
-  // If input is an Excel serial number (e.g. 45217)
-  if (typeof input === 'number') {
+  // If input is an Excel serial number (e.g. 45217 or "45217")
+  const numericVal = typeof input === 'number' ? input : (/^\d{5}(\.\d+)?$/.test(String(input).trim()) ? Number(String(input).trim()) : NaN);
+  if (!isNaN(numericVal) && numericVal > 20000 && numericVal < 80000) {
     // Excel base date is 1899-12-30
-    const date = new Date(Math.round((input - 25569) * 86400 * 1000));
+    const date = new Date(Math.round((numericVal - 25569) * 86400 * 1000));
     if (!isNaN(date.getTime())) {
       const y = date.getUTCFullYear();
       const m = String(date.getUTCMonth() + 1).padStart(2, '0');

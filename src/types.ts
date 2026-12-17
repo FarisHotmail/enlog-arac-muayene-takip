@@ -14,3 +14,4 @@ export type FilterType = 'all' | 'urgent' | 'normal' | 'overdue' | 'with_notes';
 export type SortField = 'days' | 'plate' | 'driver' | 'date';
 export type SortDirection = 'asc' | 'desc';
 export type ViewMode = 'table' | 'cards' | 'compact';
+export type BulkUpdateMode = 'merge' | 'replace';

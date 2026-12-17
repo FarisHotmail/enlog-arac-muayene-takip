@@ -6,7 +6,6 @@ import {
   LayoutList,
   LayoutGrid,
   Rows3,
-  FileSpreadsheet,
   X
 } from 'lucide-react';
 import { FilterType, SortDirection, SortField, ViewMode } from '../types';
@@ -20,7 +19,6 @@ interface FilterBarProps {
   sortDirection: SortDirection;
   onSortChange: (field: SortField) => void;
   onAddNew: () => void;
-  onBulkUpdate: () => void;
   viewMode: ViewMode;
   onViewModeChange: (mode: ViewMode) => void;
   totalResults: number;
@@ -35,7 +33,6 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   sortDirection,
   onSortChange,
   onAddNew,
-  onBulkUpdate,
   viewMode,
   onViewModeChange,
   totalResults,
@@ -137,18 +134,6 @@ export const FilterBar: React.FC<FilterBarProps> = ({
               <span className="hidden sm:inline">Kart</span>
             </button>
           </div>
-
-          {/* Bulk Update Button */}
-          <button
-            type="button"
-            onClick={onBulkUpdate}
-            className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#782459] bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded-[3px] shadow-2xs transition-all cursor-pointer"
-            title="Excel veya Kopyala-Yapıştır ile Toplu Güncelle"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Toplu Güncelle</span>
-            <span className="sm:hidden">Toplu</span>
-          </button>
 
           {/* Add New Vehicle Button */}
           <button
