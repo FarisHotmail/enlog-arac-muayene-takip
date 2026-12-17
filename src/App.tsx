@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   collection,
   onSnapshot,
+  getDocs,
   doc,
   addDoc,
   updateDoc,
@@ -56,6 +57,10 @@ export default function App() {
 
   const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
 
+  // Guards against re-seeding INITIAL_VEHICLES during bulk replace or manual deletion
+  const hasInitializedRef = useRef(false);
+  const isBulkUpdatingRef = useRef(false);
+
   // Toast notification
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -95,10 +100,16 @@ export default function App() {
       async (snapshot) => {
         setDbConnected(true);
         if (snapshot.empty) {
-          // If Firestore is empty on initial startup, populate with the 30 vehicles from the user table
-          await seedInitialData();
+          // Only seed initial demo data once on a genuinely fresh database at initial startup
+          if (!hasInitializedRef.current && !isBulkUpdatingRef.current) {
+            hasInitializedRef.current = true;
+            await seedInitialData();
+          } else {
+            setVehicles([]);
+          }
           setIsLoading(false);
         } else {
+          hasInitializedRef.current = true;
           const loaded: Vehicle[] = snapshot.docs.map((d) => ({
             id: d.id,
             ...(d.data() as Omit<Vehicle, 'id'>)
@@ -168,6 +179,8 @@ export default function App() {
 
   // Handler: Bulk Update (Seçenek-1: Merge/Upsert OR Seçenek-2: Full Replace)
   const handleBulkUpdate = async (newVehicles: ParsedVehicleRow[], mode: BulkUpdateMode) => {
+    isBulkUpdatingRef.current = true;
+    hasInitializedRef.current = true;
     try {
       const vehiclesCollection = collection(db, 'vehicles');
       const nowIso = new Date().toISOString();
@@ -194,35 +207,53 @@ export default function App() {
       });
 
       if (mode === 'replace') {
-        // Seçenek-2: Mevcut verilerin tümünü sil, yeni verileri yaz
-        for (let i = 0; i < vehicles.length; i += 400) {
+        // Seçenek-2: Mevcut verilerin tümünü sil, sadece yeni verileri yaz
+        const existingSnapshot = await getDocs(vehiclesCollection);
+        const existingDocs = existingSnapshot.docs;
+
+        if (existingDocs.length + uniqueIncoming.length <= 450) {
+          // Tek atomik batch ile tüm eski kayıtları sil ve yeni kayıtları yaz (koleksiyon asla boş kalmaz)
           const batch = writeBatch(db);
-          const chunk = vehicles.slice(i, i + 400);
-          for (const v of chunk) {
-            batch.delete(doc(db, 'vehicles', v.id));
+          for (const existingDoc of existingDocs) {
+            batch.delete(existingDoc.ref);
+          }
+          for (const item of uniqueIncoming) {
+            batch.set(doc(vehiclesCollection), buildPayload(item));
           }
           await batch.commit();
-        }
-
-        for (let i = 0; i < uniqueIncoming.length; i += 400) {
-          const batch = writeBatch(db);
-          const chunk = uniqueIncoming.slice(i, i + 400);
-          for (const item of chunk) {
-            const newDocRef = doc(vehiclesCollection);
-            batch.set(newDocRef, buildPayload(item));
+        } else {
+          // Çok büyük listelerde önce yeni kayıtları yeni doküman ID'leriyle yaz, sonra tüm eski kayıtları sil
+          for (let i = 0; i < uniqueIncoming.length; i += 400) {
+            const batch = writeBatch(db);
+            const chunk = uniqueIncoming.slice(i, i + 400);
+            for (const item of chunk) {
+              batch.set(doc(vehiclesCollection), buildPayload(item));
+            }
+            await batch.commit();
           }
-          await batch.commit();
+          for (let i = 0; i < existingDocs.length; i += 400) {
+            const batch = writeBatch(db);
+            const chunk = existingDocs.slice(i, i + 400);
+            for (const existingDoc of chunk) {
+              batch.delete(existingDoc.ref);
+            }
+            await batch.commit();
+          }
         }
 
-        showToast(`Tüm veriler sıfırlandı ve ${uniqueIncoming.length} yeni araç kaydedildi.`);
+        setCurrentFilter('all');
+        setSearchTerm('');
+        showToast(`Mevcut ${existingDocs.length} kayıt silindi ve ${uniqueIncoming.length} yeni araç kaydedildi.`);
       } else {
         // Seçenek-1: Mevcut veriler kalsın, yeni veriler eklensin; zaten varsa mevcut güncellensin
-        const existingByPlate = new Map<string, Vehicle[]>();
-        for (const v of vehicles) {
-          const plate = normalizePlate(v.plate);
+        const existingSnapshot = await getDocs(vehiclesCollection);
+        const existingByPlate = new Map<string, string[]>();
+        for (const existingDoc of existingSnapshot.docs) {
+          const data = existingDoc.data() as Partial<Vehicle>;
+          const plate = normalizePlate(data.plate || '');
           if (plate) {
             const list = existingByPlate.get(plate) || [];
-            list.push(v);
+            list.push(existingDoc.id);
             existingByPlate.set(plate, list);
           }
         }
@@ -237,12 +268,12 @@ export default function App() {
 
         for (const item of uniqueIncoming) {
           const plate = normalizePlate(item.plate);
-          const matches = existingByPlate.get(plate);
+          const matchingIds = existingByPlate.get(plate);
           const payload = buildPayload(item);
 
-          if (matches && matches.length > 0) {
-            for (const existingDoc of matches) {
-              ops.push({ type: 'update', id: existingDoc.id, data: payload });
+          if (matchingIds && matchingIds.length > 0) {
+            for (const docId of matchingIds) {
+              ops.push({ type: 'update', id: docId, data: payload });
             }
             updatedCount++;
           } else {
@@ -268,6 +299,8 @@ export default function App() {
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'vehicles');
+    } finally {
+      isBulkUpdatingRef.current = false;
     }
   };
 
